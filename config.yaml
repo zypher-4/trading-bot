@@ -1,0 +1,41 @@
+# Trading bot configuration.
+# Secrets (API keys) live in .env, never here.
+# Unknown keys are rejected at load time, so a typo fails loudly.
+
+execution:
+  dry_run: true          # true = run the full pipeline but never send orders
+
+strategy:
+  name: sma_trend        # module name in tradingbot/strategies/
+  params:
+    lookback_days: 50    # moving-average window, in trading days
+
+universe: [SPY, QQQ, IWM, TLT, GLD, XLE, XLF, XLK]
+
+data:
+  history_calendar_days: 365   # how much history to download
+  max_retries: 3               # download attempts per run
+  retry_backoff_seconds: 2.0   # wait grows linearly: 2s, 4s, ...
+  max_staleness_days: 5        # fail if the latest completed bar is older than this
+
+risk:
+  kill_switch: false           # true = block ALL trading, no exceptions
+  long_only: true              # negative weights are clipped to zero
+  max_position_weight: 0.25    # per-ticker cap, as a fraction of equity
+  max_total_exposure: 0.95     # cap on the sum of weights
+  cash_buffer: 0.05            # minimum cash; effective cap = min(max_total_exposure, 1 - cash_buffer)
+  daily_loss_limit: 0.03       # 3% drop vs prior close equity -> reduce-only mode (sells allowed, buys blocked)
+
+orders:
+  min_trade_notional: 50.0     # skip trades smaller than this many dollars
+  min_drift: 0.01              # skip trades where |target - current| weight is below this
+  time_in_force: day
+
+broker:
+  paper: true                  # must be true. Anything else fails at load time.
+  base_url: https://paper-api.alpaca.markets
+  simulated_starting_cash: 100000.0  # used for dry runs when no Alpaca keys are set
+
+logging:
+  db_path: data/runs.db
+  level: INFO

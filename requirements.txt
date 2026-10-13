@@ -1,0 +1,12 @@
+# Runtime
+alpaca-py==0.44.0              # Alpaca broker SDK (paper trading only)
+yfinance==1.7.0                # historical daily bars
+pandas==3.0.6
+numpy==2.5.4
+pandas_market_calendars==5.5.0 # NYSE sessions, used to drop in-progress bars
+pydantic==2.14.1               # config validation
+PyYAML==6.0.3
+python-dotenv==1.2.4
+
+# Dev
+pytest==9.1.1
