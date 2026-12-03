@@ -35,7 +35,7 @@ data.py ──> strategy ──> risk (weights) ──> portfolio.py ──> ris
 | `tradingbot/data.py` | Download daily bars with yfinance, keep completed bars only, retry, fail cleanly on gaps. |
 | `tradingbot/strategies/` | `base.py` holds the abstract `Strategy`. One strategy per module. `loader.py` imports by config name. |
 | `tradingbot/risk.py` | Independent risk layer. Can override any signal or order. Returns results plus reasons. |
-| `tradingbot/portfolio.py` | Target weights plus current holdings become notional orders. |
+| `tradingbot/portfolio.py` | Target weights plus current holdings become notional orders. Also defines the `Account` and `Order` types shared by risk and broker. |
 | `tradingbot/broker.py` | alpaca-py wrapper with the paper-only guard. Simulated account when no keys are set. |
 | `tradingbot/run_log.py` | SQLite run log. |
 | `tradingbot/pipeline.py` | Orchestrates one run. Holds no business logic itself. |
@@ -127,11 +127,11 @@ portfolio value. Failed runs are logged too.
 ## Build status
 
 - [x] Step 1: scaffolding, config loader with tests, CLAUDE.md
-- [ ] Step 2: data layer (completed bars, retries, fail-clean) with tests
-- [ ] Step 3: Strategy base, loader, `sma_trend` baseline with tests
-- [ ] Step 4: risk layer with tests
-- [ ] Step 5: order construction with tests
-- [ ] Step 6: broker wrapper with paper guard and simulated account, with tests
-- [ ] Step 7: SQLite run logger (config snapshot, git hash)
-- [ ] Step 8: pipeline and CLI, end-to-end dry run
-- [ ] Step 9: README
+- [x] Step 2: data layer (completed bars, retries, fail-clean) with tests
+- [x] Step 3: Strategy base, loader, `sma_trend` baseline with tests
+- [x] Step 4: risk layer with tests
+- [x] Step 5: order construction with tests
+- [x] Step 6: broker wrapper with paper guard and simulated account, with tests
+- [x] Step 7: SQLite run logger (config snapshot, git hash)
+- [x] Step 8: pipeline and CLI, end-to-end dry run
+- [x] Step 9: README
