@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 from datetime import date, datetime, timezone
 
 import numpy as np
@@ -182,3 +184,68 @@ def test_fetch_normalizes_tz_aware_index(prices):
         UNIVERSE, cfg(), now=AFTER_CLOSE, downloader=lambda *_: aware, sleep=lambda s: None
     )
     assert md.prices.index.tz is None
+
+
+# ---- machine timezone must never matter (user runs from Asia/Kolkata) ----
+
+@pytest.fixture
+def kolkata_system_tz():
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = "Asia/Kolkata"
+    time.tzset()
+    assert time.localtime().tm_zone == "IST", "could not switch the process timezone"
+    yield
+    if old is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = old
+    time.tzset()
+
+
+def _fake_datetime(fixed_utc: datetime):
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_utc.astimezone(tz) if tz else fixed_utc.astimezone().replace(tzinfo=None)
+
+    return FakeDatetime
+
+
+# 15:00 UTC = 20:30 IST (your evening, same calendar date); 19:00 UTC = 00:30 IST the NEXT day.
+# Both are inside the NYSE session (13:30-20:00 UTC) on Wed 2025-03-12.
+@pytest.mark.parametrize("hour_utc", [15, 19])
+def test_in_progress_bar_dropped_when_system_tz_is_kolkata(kolkata_system_tz, prices, hour_utc):
+    now = datetime(2025, 3, 12, hour_utc, 0, tzinfo=timezone.utc)
+    local_date = datetime.fromtimestamp(now.timestamp()).date()
+    assert local_date >= date(2025, 3, 12)  # sanity: machine clock is IST, not New York
+
+    md = fetch_market_data(UNIVERSE, cfg(), now=now, downloader=lambda *_: prices, sleep=lambda s: None)
+    assert md.as_of == date(2025, 3, 11)
+    assert pd.Timestamp("2025-03-12") not in md.prices.index
+
+
+@pytest.mark.parametrize("hour_utc", [15, 19])
+def test_default_clock_path_also_ignores_system_tz(kolkata_system_tz, monkeypatch, prices, hour_utc):
+    """No ``now`` passed: the code reads the clock itself, as a real run does."""
+    import tradingbot.data as data_mod
+
+    now = datetime(2025, 3, 12, hour_utc, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(data_mod, "datetime", _fake_datetime(now))
+    md = fetch_market_data(UNIVERSE, cfg(), downloader=lambda *_: prices, sleep=lambda s: None)
+    assert md.as_of == date(2025, 3, 11)
+
+
+def test_after_close_bar_kept_when_kolkata_date_is_next_day(kolkata_system_tz, prices):
+    now = datetime(2025, 3, 12, 21, 0, tzinfo=timezone.utc)  # 02:30 IST on Mar 13, after NYSE close
+    md = fetch_market_data(UNIVERSE, cfg(), now=now, downloader=lambda *_: prices, sleep=lambda s: None)
+    assert md.as_of == date(2025, 3, 12)
+
+
+def test_dst_boundary_uses_new_york_offset(kolkata_system_tz):
+    # 2025-03-07 is before US DST (EST, close 21:00 UTC); 2025-03-10 is after (EDT, close 20:00 UTC).
+    p = make_prices("2025-02-20", "2025-03-10")
+    inside = datetime(2025, 3, 10, 19, 30, tzinfo=timezone.utc)  # 15:30 EDT: in session
+    assert drop_incomplete_bars(p, inside).index[-1] == pd.Timestamp("2025-03-07")
+    p2 = make_prices("2025-02-20", "2025-03-07")
+    still_open = datetime(2025, 3, 7, 20, 30, tzinfo=timezone.utc)  # 15:30 EST: in session
+    assert drop_incomplete_bars(p2, still_open).index[-1] == pd.Timestamp("2025-03-06")
