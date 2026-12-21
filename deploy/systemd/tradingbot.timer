@@ -1,0 +1,14 @@
+[Unit]
+Description=Paper trial recovery and accounting polling
+
+[Timer]
+# One strategy decision per NYSE session, starting 09:45 New York. Other ticks
+# reconcile orders, capture closing equity (including early closes), and report.
+OnCalendar=*-*-* *:00/5:00 America/New_York
+Persistent=true
+AccuracySec=1s
+RandomizedDelaySec=0
+Unit=tradingbot.service
+
+[Install]
+WantedBy=timers.target

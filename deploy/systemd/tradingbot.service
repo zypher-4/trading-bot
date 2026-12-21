@@ -1,0 +1,32 @@
+[Unit]
+Description=Recoverable Alpaca paper trial tick
+Wants=network-online.target
+After=network-online.target
+OnFailure=tradingbot-alert.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=tradingbot
+Group=tradingbot
+WorkingDirectory=/opt/tradingbot
+StateDirectory=tradingbot
+StateDirectoryMode=0700
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=XDG_CACHE_HOME=/var/lib/tradingbot/cache
+ExecStart=/opt/tradingbot/.venv/bin/python -B -m tradingbot --config /etc/tradingbot/trial.yaml --env-file /etc/tradingbot/trial.env --quiet
+TimeoutStartSec=180
+TimeoutStopSec=15
+KillMode=control-group
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tradingbot
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=Deliver exhausted paper trial failure notification
+
+[Service]
+Type=oneshot
+User=tradingbot
+Group=tradingbot
+WorkingDirectory=/opt/tradingbot
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/tradingbot/.venv/bin/python -B -m tradingbot.notify --artifacts /var/lib/tradingbot/paper-trial-artifacts
+TimeoutStartSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tradingbot

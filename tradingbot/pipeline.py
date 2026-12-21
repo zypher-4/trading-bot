@@ -2,6 +2,9 @@
 
 data -> strategy -> risk (weights) -> portfolio -> risk (orders) -> broker / dry-run,
 with every stage written to the run log. Any failure is logged and no orders are sent.
+
+Non dry runs are idempotent per completed data date: they skip if a paper run already traded for
+that date, or if the broker still has open orders. Dry runs are never blocked by either check.
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-from tradingbot.broker import Broker, Fill, create_broker
+from tradingbot.broker import Broker, Fill, OpenOrder, create_broker
 from tradingbot.config import AppConfig, Secrets
 from tradingbot.data import Downloader, MarketData, fetch_market_data
 from tradingbot.portfolio import Order, build_orders
@@ -25,15 +28,32 @@ logger = logging.getLogger(__name__)
 class RunResult:
     run_id: int
     mode: str
-    status: str  # "success" or "failed"
+    status: str  # "success", "skipped" or "failed"
     failure_reason: str | None = None
+    note: str | None = None  # why a run was skipped
+    account_source: str | None = None  # "alpaca_paper" or "simulated"
     as_of: date | None = None
     weights: dict[str, float] = field(default_factory=dict)
     proposed: list[Order] = field(default_factory=list)
     approved: list[Order] = field(default_factory=list)
     blocked: list[Order] = field(default_factory=list)
     fills: list[Fill] = field(default_factory=list)
+    open_orders: list[OpenOrder] = field(default_factory=list)
     portfolio_value: float | None = None
+
+
+def _skip_reason(
+    as_of: date, log: RunLog, broker: Broker, result: RunResult
+) -> str | None:
+    """Reason a non dry run must not trade now, or None. Never called for dry runs."""
+    prior_run = log.find_traded_run(as_of.isoformat())
+    if prior_run is not None:
+        return f"already traded for {as_of} (run {prior_run})"
+    open_orders = broker.get_open_orders()  # a failure here fails the run: never trade blind
+    if open_orders:
+        result.open_orders = open_orders
+        return "open orders pending: " + "; ".join(o.describe() for o in open_orders)
+    return None
 
 
 def run(
@@ -46,6 +66,9 @@ def run(
     log: RunLog | None = None,
 ) -> RunResult:
     """Execute one run. Never raises for a pipeline failure: it is logged and returned."""
+    if cfg.trial.armed and not cfg.execution.dry_run:
+        from tradingbot.trial import run_trial
+        return run_trial(cfg, secrets, now=now, downloader=downloader, broker=broker)
     dry_run = cfg.execution.dry_run
     mode = "dry_run" if dry_run else "paper"
     owns_log = log is None
@@ -56,9 +79,19 @@ def run(
     try:
         # Safety first: the broker guard fails before any data is fetched.
         broker = broker or create_broker(cfg.broker, secrets)
+        result.account_source = broker.name
+        if not dry_run and broker.name == 'alpaca_paper':
+            raise RuntimeError('Automatic Alpaca submission requires an armed trial.')
 
         market_data = fetch_market_data(cfg.universe, cfg.data, now=now, downloader=downloader)
         result.as_of = market_data.as_of
+
+        if not dry_run:
+            reason = _skip_reason(market_data.as_of, log, broker, result)
+            if reason:
+                result.status, result.note = "skipped", reason
+                logger.warning("Run %d skipped: %s", run_id, reason)
+                return result
 
         signals = load_strategy(cfg.strategy).generate_signals(market_data)
         log.log_signals(run_id, signals, "strategy")
@@ -98,6 +131,9 @@ def run(
             failure_reason=result.failure_reason,
             data_summary=market_data.summary() if market_data else None,
             portfolio_value=result.portfolio_value,
+            data_date=market_data.as_of.isoformat() if market_data else None,
+            note=result.note,
+            account_source=result.account_source,
         )
         if owns_log:
             log.close()

@@ -11,6 +11,7 @@ Keeping them separate means a config snapshot can never leak a key.
 from __future__ import annotations
 
 import os
+from datetime import date, time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -74,6 +75,7 @@ class BrokerConfig(_Strict):
     paper: bool = True
     base_url: str = PAPER_BASE_URL
     simulated_starting_cash: float = Field(default=100_000.0, gt=0)
+    request_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
 
     @field_validator("paper")
     @classmethod
@@ -100,6 +102,22 @@ class LoggingConfig(_Strict):
         return p if p.is_absolute() else PROJECT_ROOT / p
 
 
+class TrialConfig(_Strict):
+    armed: bool = False
+    name: str = Field(default="paper-trial", pattern=r"^[a-zA-Z0-9_-]{1,40}$")
+    start: date | None = None
+    recovery_deadline: time = time(10, 45)
+    max_attempts: int = Field(default=3, ge=1, le=12)
+
+    @model_validator(mode="after")
+    def _valid_trial(self):
+        if self.armed and self.start is None:
+            raise ValueError("An armed trial requires a start date.")
+        if self.recovery_deadline.tzinfo or not time(9, 45) < self.recovery_deadline <= time(15, 59):
+            raise ValueError("Recovery deadline must be a New York time after 09:45 and before 16:00.")
+        return self
+
+
 class AppConfig(_Strict):
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
     strategy: StrategyConfig
@@ -109,6 +127,7 @@ class AppConfig(_Strict):
     orders: OrdersConfig = Field(default_factory=OrdersConfig)
     broker: BrokerConfig = Field(default_factory=BrokerConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    trial: TrialConfig = Field(default_factory=TrialConfig)
 
     @field_validator("universe")
     @classmethod
@@ -122,6 +141,8 @@ class AppConfig(_Strict):
 
     @model_validator(mode="after")
     def _position_cap_fits_exposure_cap(self) -> AppConfig:
+        if self.trial.armed and not self.execution.dry_run and not Path(self.logging.db_path).is_absolute():
+            raise ValueError("An armed trial requires an absolute persistent SQLite path.")
         if self.risk.max_position_weight > self.risk.effective_exposure_cap:
             raise ValueError(
                 "risk.max_position_weight exceeds the effective exposure cap "
@@ -142,6 +163,8 @@ class Secrets(BaseModel):
     api_key: SecretStr | None = None
     secret_key: SecretStr | None = None
     base_url: str | None = None
+    account_id: SecretStr | None = None
+    scored_account_id: SecretStr | None = None  # verification must use a different paper account
 
     @property
     def has_alpaca_keys(self) -> bool:
@@ -180,6 +203,8 @@ def load_secrets(env_path: str | Path = DEFAULT_ENV_PATH) -> Secrets:
         api_key=SecretStr(api_key) if api_key else None,
         secret_key=SecretStr(secret_key) if secret_key else None,
         base_url=_get("ALPACA_BASE_URL"),
+        account_id=SecretStr(v) if (v := _get("ALPACA_ACCOUNT_ID")) else None,
+        scored_account_id=SecretStr(v) if (v := _get("ALPACA_SCORED_ACCOUNT_ID")) else None,
     )
 
 

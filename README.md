@@ -65,7 +65,13 @@ Run 1 [dry_run]: SUCCESS
 ```
 
 Inspect the log: `sqlite3 data/runs.db "SELECT run_id, timestamp, mode, status FROM runs"`.
-Tables: `runs`, `signals`, `adjustments`, `orders`, `fills`, all keyed by `run_id`.
+Tables: `runs`, `signals`, `adjustments`, `orders`, `fills`, all keyed by `run_id`. Run status is `success`, `failed` or `skipped`.
+
+## Idempotent live runs
+
+A non dry run trades once per completed data date. It is skipped (status `skipped`, reason in the log) if a
+paper run already traded for that date, or if Alpaca still has open orders. Dry runs are never blocked. The
+CLI summary and `runs.account_source` show whether a run used `alpaca_paper` or the `simulated` account.
 
 ## Adding a strategy
 
@@ -85,3 +91,30 @@ ticker fails the run, which is logged with the reason and produces no orders.
 * Daily bars via yfinance are not guaranteed to be tick-accurate; this is a pipeline and risk demo.
 * Long only. Market orders at the next open are not simulated for fills in the simulated account.
 * ML and LLM strategies are planned as future `Strategy` modules.
+
+## Unattended five-week trial
+
+Use the [deployment runbook](deploy/README.md) for armed paper execution, the separate-account
+paper verification command, systemd supervision, and independent monitoring. The checked-in config
+stays dry-run and unarmed. Real non-dry Alpaca execution now requires an armed, authenticated trial;
+the earlier per-data-date guard remains only in the legacy simulation/preview pipeline.
+
+The trial ledger commits session claims and client-ID order plans before submission, reconciles
+unfinished intents after restart, and never treats an unknown POST outcome as rejection. It decides
+once per NYSE session using the exact previous session's bar, submits only from 09:45 to 10:45 New
+York, and stops after five calendar weeks. Accounting and final report generation continue afterward.
+Raw broker exception text and account identifiers are excluded from trial output.
+
+Run all tests offline, without broker access or ambient credentials:
+
+```bash
+conda run -n tradingbot python -B -m tests.run_offline
+```
+
+For a private repository on standard GitHub-hosted Linux runners, follow the
+[GitHub Free setup runbook](deploy/GITHUB.md). The workflow is inert until explicitly armed through
+repository variables. It restores SQLite from the private `paper-state` branch and requires a
+verified remote checkpoint before every broker POST. Backups run within the New York submission
+window; a free independent Healthchecks monitor detects missing completion even if Actions is down.
+Final P&L is retained privately on that state branch. Do not run GitHub and systemd against the same
+scored account.

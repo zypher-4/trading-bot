@@ -39,3 +39,11 @@ broker:
 logging:
   db_path: data/runs.db
   level: INFO
+
+# Arming requires a start date, authenticated account binding, and an absolute DB path.
+trial:
+  armed: false
+  name: paper-trial
+  start: null
+  recovery_deadline: '10:45:00'
+  max_attempts: 3

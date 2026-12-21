@@ -28,7 +28,10 @@ CREATE TABLE IF NOT EXISTS runs (
     config_json     TEXT NOT NULL,
     git_commit      TEXT NOT NULL,
     data_summary    TEXT,
-    portfolio_value REAL
+    portfolio_value REAL,
+    data_date       TEXT,
+    note            TEXT,
+    account_source  TEXT
 );
 CREATE TABLE IF NOT EXISTS signals (
     run_id INTEGER NOT NULL REFERENCES runs(run_id),
@@ -78,6 +81,10 @@ def git_commit_hash(cwd: Path = PROJECT_ROOT) -> str:
         return "uncommitted"
 
 
+# Columns added after the first release. Older databases get them via ALTER TABLE on open.
+_ADDED_RUN_COLUMNS = {"data_date": "TEXT", "note": "TEXT", "account_source": "TEXT"}
+
+
 class RunLog:
     def __init__(self, db_path: str | Path) -> None:
         if str(db_path) != ":memory:":
@@ -85,6 +92,26 @@ class RunLog:
         self.conn = sqlite3.connect(str(db_path))
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        existing = {row[1] for row in self.conn.execute("PRAGMA table_info(runs)")}
+        for column, sql_type in _ADDED_RUN_COLUMNS.items():
+            if column not in existing:
+                self.conn.execute(f"ALTER TABLE runs ADD COLUMN {column} {sql_type}")
+        self.conn.commit()
+
+    def find_traded_run(self, data_date: str) -> int | None:
+        """Run id of a successful paper (non dry run) run for this data date, else None.
+
+        Dry runs, failed runs and skipped runs never count: only a run that completed in paper mode.
+        """
+        row = self.conn.execute(
+            "SELECT run_id FROM runs WHERE mode = 'paper' AND status = 'success' AND data_date = ? "
+            "ORDER BY run_id LIMIT 1",
+            (data_date,),
+        ).fetchone()
+        return int(row[0]) if row else None
 
     def close(self) -> None:
         self.conn.close()
@@ -146,14 +173,21 @@ class RunLog:
         failure_reason: str | None = None,
         data_summary: dict[str, Any] | None = None,
         portfolio_value: float | None = None,
+        data_date: str | None = None,
+        note: str | None = None,
+        account_source: str | None = None,
     ) -> None:
         self.conn.execute(
-            "UPDATE runs SET status=?, failure_reason=?, data_summary=?, portfolio_value=? WHERE run_id=?",
+            "UPDATE runs SET status=?, failure_reason=?, data_summary=?, portfolio_value=?, "
+            "data_date=?, note=?, account_source=? WHERE run_id=?",
             (
                 status,
                 failure_reason,
                 json.dumps(data_summary, sort_keys=True) if data_summary is not None else None,
                 portfolio_value,
+                data_date,
+                note,
+                account_source,
                 run_id,
             ),
         )

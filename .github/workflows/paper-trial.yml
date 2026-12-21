@@ -1,0 +1,69 @@
+name: Private Alpaca paper trial
+
+on:
+  schedule:
+    - cron: '45 9 * * 1-5'
+      timezone: America/New_York
+    - cron: '5,25,40 10 * * 1-5'
+      timezone: America/New_York
+    - cron: '55 10 * * 1-5'
+      timezone: America/New_York
+    - cron: '25 16 * * *'
+      timezone: America/New_York
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'initialize once; smoke uses a different paper account; tick requires arming'
+        type: choice
+        default: tick
+        options: [tick, initialize, smoke, smoke-reconcile, monitor-probe, monitor-recover]
+
+# Same group for every trigger/mode. Never cancel a runner around a broker POST.
+concurrency:
+  group: alpaca-paper-state-v1
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  trial:
+    if: >-
+      github.event.repository.private == true &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (vars.PAPER_TRIAL_ARMED == 'true' ||
+       (github.event_name == 'workflow_dispatch' && inputs.mode != 'tick'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      PAPER_TRIAL_ARMED: ${{ vars.PAPER_TRIAL_ARMED || 'false' }}
+      PAPER_TRIAL_START: ${{ vars.PAPER_TRIAL_START }}
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install pinned Python dependencies
+        run: python -m pip install --quiet -r requirements.txt
+      - name: Restore, reconcile, checkpoint and execute
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode || 'tick' }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_ACCOUNT_ID: ${{ secrets.ALPACA_ACCOUNT_ID }}
+          VERIFY_ALPACA_API_KEY: ${{ secrets.VERIFY_ALPACA_API_KEY }}
+          VERIFY_ALPACA_SECRET_KEY: ${{ secrets.VERIFY_ALPACA_SECRET_KEY }}
+          VERIFY_ALPACA_ACCOUNT_ID: ${{ secrets.VERIFY_ALPACA_ACCOUNT_ID }}
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: timeout --signal=TERM --kill-after=15s 180s python -B -m tradingbot.github_runner "$MODE"
+      - name: Signal an exhausted workflow failure
+        if: failure() && vars.PAPER_TRIAL_ARMED == 'true'
+        env:
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: python -B -m tradingbot.github_runner notify-failure

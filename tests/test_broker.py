@@ -41,6 +41,15 @@ class FakeClient:
     def get_all_positions(self):
         return [SimpleNamespace(symbol="SPY", market_value="51000.5")]
 
+    def get_orders(self, request):
+        self.order_query = request
+        return [
+            SimpleNamespace(id="o1", symbol="SPY", side=SimpleNamespace(value="buy"),
+                            notional="1000", status=SimpleNamespace(value="new")),
+            SimpleNamespace(id="o2", symbol="TLT", side=SimpleNamespace(value="sell"),
+                            notional=None, status=SimpleNamespace(value="partially_filled")),
+        ]
+
     def submit_order(self, request):
         self.requests.append(request)
         if request.symbol == "BAD":
@@ -145,3 +154,28 @@ def test_alpaca_submits_day_notional_market_orders_and_survives_one_failure():
     assert (r.symbol, r.notional, r.side, r.time_in_force) == ("SPY", 1234.56, OrderSide.BUY, TimeInForce.DAY)
     assert [f.status for f in fills] == ["accepted", "rejected"]
     assert fills[0].broker_order_id == "abc-123"
+
+
+# ---- open orders and account source ----
+
+def test_account_source_names():
+    assert SimulatedBroker(1.0).name == "simulated"
+    assert AlpacaBroker(CFG, secrets(), client_factory=FakeClient).name == "alpaca_paper"
+
+
+def test_simulated_never_has_open_orders():
+    assert SimulatedBroker(1.0).get_open_orders() == []
+
+
+def test_alpaca_open_orders_queries_open_status_and_maps_fields():
+    from alpaca.trading.enums import QueryOrderStatus
+
+    b = AlpacaBroker(CFG, secrets(), client_factory=FakeClient)
+    orders = b.get_open_orders()
+    assert b._client.order_query.status == QueryOrderStatus.OPEN
+    assert [(o.ticker, o.side, o.notional, o.status, o.broker_order_id) for o in orders] == [
+        ("SPY", "buy", 1000.0, "new", "o1"),
+        ("TLT", "sell", None, "partially_filled", "o2"),
+    ]
+    assert orders[0].describe() == "SPY buy $1,000.00 (new)"
+    assert orders[1].describe() == "TLT sell qty order (partially_filled)"

@@ -85,6 +85,13 @@ recorded with a rule name and a human-readable reason, and those records go to t
 Risk functions are pure. Inputs are weights or orders plus account state, and outputs are results
 plus adjustment records. Anything in `risk.py` changes together with `tests/test_risk.py`.
 
+## Account source
+
+Every broker has a `name` that is the account source: `alpaca_paper` or `simulated`. It is shown in the
+CLI summary and stored in `runs.account_source`, including for failed and skipped runs. Without Alpaca
+keys the source is `simulated` (fresh in-memory account each run), so a portfolio value in the log is
+only meaningful together with its source.
+
 ## Broker safety
 
 Paper only, enforced in layers. Config validation requires `broker.paper: true` and the paper base URL.
@@ -105,6 +112,18 @@ Any failure raises before a client exists. Never weaken or bypass these checks.
 Fractional notional market orders, time in force `day`. Skip a trade if its notional is below
 `orders.min_trade_notional` or its weight drift is below `orders.min_drift`. Sells come before buys.
 
+## Idempotency (non dry runs only)
+
+A non dry run trades at most once per completed data date. After data is fetched and before any
+order is built, `pipeline.py` checks two things and records the run as `skipped` (with a `note`) if either hits:
+
+1. The run log already has a `success` run with `mode = paper` and the same `data_date`. Note:
+   `already traded for <date> (run <id>)`. Dry run, failed, and skipped runs never count.
+2. The broker has open orders (`Broker.get_open_orders()`). Note: `open orders pending: ...` with each
+   order listed. If the lookup itself fails, the run fails: never trade blind.
+
+Dry runs are never blocked by either check and do not query open orders. A skipped run exits 0.
+
 ## Run log
 
 SQLite at `logging.db_path`, default `data/runs.db`, which is git-ignored. A run is one-to-many:
@@ -112,6 +131,9 @@ signals, adjustments, orders, fills. Normalized tables keyed by `run_id` fit tha
 and SQLite needs no extra install. Each run row stores a timestamp, mode, status, failure reason,
 a JSON config snapshot, the git commit hash ("uncommitted" if none), a data snapshot summary, and
 portfolio value. Failed runs are logged too.
+`runs.status` is `success`, `failed`, or `skipped`. Extra columns: `data_date` (the as-of date of the
+data, the idempotency key), `note` (skip reason), `account_source`. Databases created before these
+columns existed are migrated with `ALTER TABLE` when `RunLog` opens them.
 
 ## Conventions
 
@@ -135,3 +157,34 @@ portfolio value. Failed runs are logged too.
 - [x] Step 7: SQLite run logger (config snapshot, git hash)
 - [x] Step 8: pipeline and CLI, end-to-end dry run
 - [x] Step 9: README
+
+## Armed unattended trials
+
+`trial.py` is the durable execution path for an armed, non-dry trial. `pipeline.run` delegates to it;
+unarmed real Alpaca submission is refused. Keep the existing strategy/universe and dry-run default.
+`trial_store.py` adds separate tables via the existing `RunLog` connection/migration. Legacy simulated
+and dry runs never claim a trial session. Never delete/replace a trial database to recover a failure.
+
+Commit the complete order plan and stable client IDs before any POST. A durable `submitting` marker
+requires client-ID lookup on restart. A timeout/5xx/lookup failure is unknown, never a rejection;
+404 after an attempted POST does not prove it was never accepted. Only a confirmed 429 is retryable.
+The pinned SDK's automatic retries are disabled, with bounded connect/read timeouts. Observe the
+host lock and atomic SQLite session key, and never replay accepted/filled/rejected legs.
+
+All armed submissions require authenticated paper account binding, a fresh broker clock, the exact
+previous NYSE session's bar, risk inputs including prior equity, and a final window/cutoff check.
+Reports use historical daily closing account equity, never a later live-equity substitute. Persist
+actual cumulative filled quantity and average price. Do not expose account bindings/scopes in output.
+See `deploy/README.md` for host-only actions. Run `python -B -m tests.run_offline`; all new clients,
+prices, ledgers, verification and alert-delivery tests must remain fake/offline.
+
+## Ephemeral GitHub runners
+
+`github_runner.py` reuses the trial engine and injects `TrialStore.checkpoint`. The `submitting`
+marker, complete plan and baseline must be pushed/acknowledged on private `paper-state` BEFORE each
+POST. A failed checkpoint raises `CheckpointError` outside the broker POST handler and stops the
+runner. After acceptance, remote `submitting` is sufficient for another runner to reconcile without
+local files. Do not depend on a final/always step, GitHub cache or artifacts for pre-POST durability.
+`github_state.py` mutates only temporary state clones, refuses stale writers, verifies privacy, and
+never force-pushes or initializes state implicitly. All workflow modes share one concurrency group.
+Use `deploy/GITHUB.md` for the unarmed setup, Free limits, independent monitor and isolated smoke test.

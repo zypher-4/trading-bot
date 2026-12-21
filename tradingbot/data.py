@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
+import numpy as np
 import pandas_market_calendars as mcal
 
 from tradingbot.config import DataConfig
@@ -109,6 +110,8 @@ def validate_prices(
     if incomplete:
         raise DataError(f"Incomplete data, missing bars per ticker: {incomplete}.")
 
+    if not np.isfinite(prices.to_numpy()).all():
+        raise DataError('Non-finite prices.')
     if (prices <= 0).any().any():
         bad = [t for t in universe if (prices[t] <= 0).any()]
         raise DataError(f"Non-positive prices for tickers: {bad}.")

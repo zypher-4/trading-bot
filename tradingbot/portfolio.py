@@ -19,6 +19,7 @@ class Account:
     cash: float
     positions: dict[str, float] = field(default_factory=dict)
     prior_close_equity: float | None = None
+    buying_power: float | None = None
 
 
 @dataclass(frozen=True)

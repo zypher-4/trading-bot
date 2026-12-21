@@ -79,3 +79,40 @@ def test_creates_parent_directory(tmp_path):
 
 def test_git_commit_hash_falls_back(tmp_path):
     assert git_commit_hash(tmp_path) == "uncommitted"  # not a git repo
+
+
+def test_find_traded_run_counts_only_successful_paper_runs(log):
+    def finish(mode, status, date="2025-03-12"):
+        rid = log.start_run(mode, {})
+        log.finish_run(rid, status, data_date=date)
+        return rid
+
+    assert log.find_traded_run("2025-03-12") is None
+    finish("dry_run", "success")
+    finish("paper", "failed")
+    finish("paper", "skipped")
+    finish("paper", "success", date="2025-03-11")
+    assert log.find_traded_run("2025-03-12") is None
+    paper = finish("paper", "success")
+    assert log.find_traded_run("2025-03-12") == paper
+    assert log.find_traded_run("2025-03-11") is not None
+
+
+def test_old_database_without_new_columns_is_migrated(tmp_path):
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE runs (run_id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, mode TEXT NOT NULL, "
+        "status TEXT NOT NULL, failure_reason TEXT, config_json TEXT NOT NULL, git_commit TEXT NOT NULL, "
+        "data_summary TEXT, portfolio_value REAL)"
+    )
+    conn.execute("INSERT INTO runs (timestamp, mode, status, config_json, git_commit) VALUES ('t','dry_run','success','{}','x')")
+    conn.commit()
+    conn.close()
+    with RunLog(db) as rl:
+        cols = {r[1] for r in rl.conn.execute("PRAGMA table_info(runs)")}
+        assert {"data_date", "note", "account_source"} <= cols
+        assert rl.conn.execute("SELECT COUNT(*) FROM runs").fetchone() == (1,)  # old rows kept
+        rid = rl.start_run("paper", {})
+        rl.finish_run(rid, "success", data_date="2025-03-12", account_source="simulated")
+        assert rl.find_traded_run("2025-03-12") == rid
