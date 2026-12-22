@@ -181,10 +181,13 @@ prices, ledgers, verification and alert-delivery tests must remain fake/offline.
 ## Ephemeral GitHub runners
 
 `github_runner.py` reuses the trial engine and injects `TrialStore.checkpoint`. The `submitting`
-marker, complete plan and baseline must be pushed/acknowledged on private `paper-state` BEFORE each
+marker, complete plan and baseline must be committed/acknowledged in private Neon storage BEFORE each
 POST. A failed checkpoint raises `CheckpointError` outside the broker POST handler and stops the
 runner. After acceptance, remote `submitting` is sufficient for another runner to reconcile without
 local files. Do not depend on a final/always step, GitHub cache or artifacts for pre-POST durability.
-`github_state.py` mutates only temporary state clones, refuses stale writers, verifies privacy, and
-never force-pushes or initializes state implicitly. All workflow modes share one concurrency group.
+`neon_state.py` uses consistent SQLite backups, transactional version checks and fresh read-back.
+It requires a limited database role with TLS certificate verification and never resets a stream
+implicitly. Keep trial, verification and synthetic storage-test streams separate. Public jobs are
+restricted to canonical main with read-only repository permissions. Never upload state or reports
+to Actions logs, summaries, artifacts or caches. All modes share one concurrency group.
 Use `deploy/GITHUB.md` for the unarmed setup, Free limits, independent monitor and isolated smoke test.

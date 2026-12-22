@@ -111,10 +111,10 @@ Run all tests offline, without broker access or ambient credentials:
 conda run -n tradingbot python -B -m tests.run_offline
 ```
 
-For a private repository on standard GitHub-hosted Linux runners, follow the
+For the public portfolio repository on standard GitHub-hosted Linux runners, follow the
 [GitHub Free setup runbook](deploy/GITHUB.md). The workflow is inert until explicitly armed through
-repository variables. It restores SQLite from the private `paper-state` branch and requires a
+repository variables. It restores SQLite from private, versioned Neon Postgres snapshots and requires a
 verified remote checkpoint before every broker POST. Backups run within the New York submission
 window; a free independent Healthchecks monitor detects missing completion even if Actions is down.
-Final P&L is retained privately on that state branch. Do not run GitHub and systemd against the same
+Final P&L is retained privately in Neon, never in GitHub logs, artifacts or caches. Do not run GitHub and systemd against the same
 scored account.

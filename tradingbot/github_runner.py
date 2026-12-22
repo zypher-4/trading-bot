@@ -1,38 +1,30 @@
-"""GitHub-hosted adapter. Default unarmed; no state branch is ever initialized implicitly."""
+"""Canonical-main GitHub runner. SQLite locally, private Neon checkpoints remotely."""
 from datetime import date, datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import signal
 import tempfile
-import urllib.request
 
 from pydantic import SecretStr
 
 from tradingbot.config import AppConfig, Secrets, load_config
-from tradingbot.github_monitor import NoRedirect, ping, publish
-from tradingbot.github_state import GitState, StateError
+from tradingbot.github_monitor import ping, publish
+from tradingbot.neon_state import NeonState, PostgresSnapshots, StateError, storage_test
 from tradingbot.paper_verify import verify_paper
 from tradingbot.trial import run_trial
 from tradingbot.trial_store import atomic_write
 
+CANONICAL_REPOSITORY = 'zypher-4/trading-bot'
 
-def github_private_guard(repository, token, opener=None):
-    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository):
-        raise StateError('Invalid repository reference')
-    request = urllib.request.Request('https://api.github.com/repos/' + repository,
-                                    headers={'Authorization': 'Bearer ' + token,
-                                             'Accept': 'application/vnd.github+json',
-                                             'X-GitHub-Api-Version': '2022-11-28'})
-    try:
-        opener = opener or urllib.request.build_opener(NoRedirect())
-        with opener.open(request, timeout=10) as response:
-            data = json.load(response)
-        if data.get('private') is not True or data.get('full_name', '').casefold() != repository.casefold():
-            raise ValueError('Repository is not private')
-    except Exception:
-        raise StateError('Private repository verification failed') from None
+
+def canonical_guard():
+    if (os.environ.get('GITHUB_REPOSITORY', '').casefold() != CANONICAL_REPOSITORY
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+            or os.environ.get('GITHUB_EVENT_NAME') not in {'schedule', 'workflow_dispatch'}):
+        raise StateError('Credentialed execution requires canonical main')
 
 
 def runtime_config(base, directory, start):
@@ -54,16 +46,13 @@ def env_secrets(smoke=False):
 
 
 def execute_tick(state, directory, cfg, secrets, *, broker=None, now=None, downloader=None):
-    """The caller restored state before this function. Each POST passes the remote gate."""
     outcome = run_trial(cfg, secrets, broker=broker, now=now, downloader=downloader,
                         checkpoint=state.gate(directory))
     heartbeat_path = Path(directory) / 'paper-trial-artifacts/heartbeat.json'
     heartbeat = json.loads(heartbeat_path.read_text())
-    # A temporary runner pathname is not a usable report link after the runner disappears.
-    heartbeat['report'] = 'paper-state:paper-trial-artifacts/final-report.md'
+    heartbeat['report'] = "Neon: paper_runtime.final_reports WHERE stream='trial'"
     atomic_write(heartbeat_path, json.dumps(heartbeat, sort_keys=True))
-    # A successful heartbeat/report is published only after this final snapshot is acknowledged.
-    state.checkpoint(directory)
+    state.checkpoint(directory)  # No healthy external ping before acknowledged persistence.
     return outcome
 
 
@@ -75,65 +64,73 @@ def failure_ping(url):
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['tick', 'initialize', 'smoke', 'smoke-reconcile',
+    parser.add_argument('mode', choices=['tick', 'initialize', 'storage-test', 'smoke', 'smoke-reconcile',
                                        'monitor-probe', 'monitor-recover', 'notify-failure'])
     args = parser.parse_args()
     mode = args.mode
     monitor_url = os.environ.get('HEALTHCHECKS_PING_URL', '')
-    if mode == 'tick' and os.environ.get('PAPER_TRIAL_ARMED', 'false') != 'true':
+    armed = os.environ.get('PAPER_TRIAL_ARMED', 'false') == 'true'
+    if mode == 'tick' and not armed:
         print('Trial remains unarmed.')
         return 0
+    logging.disable(logging.CRITICAL)  # Public business output is generic, including dependency errors.
     try:
+        canonical_guard()
         if mode == 'notify-failure':
             failure_ping(monitor_url)
             return 0
         if mode in {'monitor-probe', 'monitor-recover'}:
-            # Explicit manual delivery test. No account or state is accessed.
             ping(monitor_url, healthy=(mode == 'monitor-recover'), payload={'status': mode})
             return 0
-        start = date.fromisoformat(os.environ['PAPER_TRIAL_START']).isoformat()
-        token, repository = os.environ['GITHUB_TOKEN'], os.environ['GITHUB_REPOSITORY']
-        guard = lambda: github_private_guard(repository, token)
-        with tempfile.TemporaryDirectory(prefix='paper-github-') as temp:
+        if mode in {'storage-test', 'initialize'} and armed:
+            raise StateError('Setup and synthetic tests require an unarmed trial')
+        backend = PostgresSnapshots(os.environ['NEON_DATABASE_URL'])
+        with tempfile.TemporaryDirectory(prefix='paper-runtime-') as temp:
             root = Path(temp)
-            state = GitState('https://github.com/' + repository + '.git', root / 'state',
-                             privacy_guard=guard, token=token)
+            if mode == 'storage-test':
+                storage_test(backend, root)
+                print('Synthetic storage test passed.')
+                return 0
+            start = date.fromisoformat(os.environ['PAPER_TRIAL_START'])
             if mode == 'initialize':
-                state.initialize(start)
-                print('Private state initialized. Trial remains unarmed.')
+                for kind in ('trial', 'verification'):
+                    state = NeonState(kind, backend)
+                    if backend.load(kind) is None:
+                        state.initialize(root / kind, start)
+                    else:
+                        state.restore(root / kind, start)  # idempotent setup, never overwrite/reset
+                print('Private storage initialized; trial remains unarmed.')
                 return 0
             live = root / 'live'
+            kind = 'verification' if mode in {'smoke', 'smoke-reconcile'} else 'trial'
+            state = NeonState(kind, backend)
             state.restore(live, start)
             cfg = runtime_config(load_config(), live, start)
-            if mode in {'smoke', 'smoke-reconcile'}:
+            if kind == 'verification':
                 status = verify_paper(cfg, env_secrets(smoke=True), live / 'verification.sqlite',
                                       submit=(mode == 'smoke'), checkpoint=state.gate(live))
                 state.checkpoint(live)
-                print('Isolated paper verification: ' + status)
+                print('Paper verification completed.' if status == 'filled' else 'Paper verification pending or failed.')
                 return 0 if status == 'filled' else 1
-            if not monitor_url:
-                raise StateError('Independent monitor must be configured before arming')
-            # Verify monitor URL before any broker access, without delivering a ping.
             if not re.fullmatch(r'https://hc-ping\.com/[0-9a-fA-F-]{36}', monitor_url):
-                raise StateError('Independent monitor URL invalid')
+                raise StateError('Independent monitor must be configured before arming')
             outcome = execute_tick(state, live, cfg, env_secrets())
             heartbeat = json.loads((live / 'paper-trial-artifacts/heartbeat.json').read_text())
             publish(heartbeat, cfg, datetime.now(timezone.utc), monitor_url, durable=True)
-            print('Private trial tick: ' + outcome.status)
+            print('Trial tick failed.' if outcome.status == 'failed' else 'Trial tick completed.')
             return 1 if outcome.status == 'failed' else 0
     except Exception:
-        print('Runner failed closed; inspect private state and workflow configuration.')
+        print('Runner failed closed.')
         if mode == 'tick':
             try:
                 failure_ping(monitor_url)
             except Exception:
-                pass  # The external service still detects the missing scheduled completion.
+                pass
         return 1
 
 
 if __name__ == '__main__':
     os.umask(0o077)
-    # Leave time for workflow-level failure notification before the six-minute job limit.
     def terminate(*_):
         raise SystemExit(1)
     signal.signal(signal.SIGTERM, terminate)
