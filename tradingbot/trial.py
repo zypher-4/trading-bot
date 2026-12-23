@@ -145,7 +145,7 @@ def plan_session(store, broker, cfg, day, clock, downloader):
         store.update_session(day, clock(), reason='daily_loss_limit')
 
 
-def submit_plan(store, broker, cfg, day, clock):
+def submit_plan(store, broker, cfg, day, clock, *, submission_day=None):
     for row in store.intents(day):
         if row['state'] not in {'planned', 'retryable'}:
             continue
@@ -189,14 +189,16 @@ def submit_plan(store, broker, cfg, day, clock):
             retry_failure(store, day, cfg, clock(), code)
             return
         # Final local check follows all reads and precedes the durable attempting marker and POST.
-        if not submission_window(clock(), cfg.trial.start, cfg.trial.recovery_deadline):
+        if (not submission_window(clock(), cfg.trial.start, cfg.trial.recovery_deadline)
+                or (submission_day is not None and clock().astimezone(NY).date() != submission_day)):
             return
         store.state(row['client_id'], 'submitting', clock(), attempt=True)
         # Ephemeral runners must publish baseline, complete plan and attempting marker remotely.
         # This is deliberately OUTSIDE the POST exception handler: checkpoint failure is not
         # a broker outcome and must never cause a POST, retry, or lookup-based resubmission.
         store.checkpoint()
-        if not submission_window(clock(), cfg.trial.start, cfg.trial.recovery_deadline):
+        if (not submission_window(clock(), cfg.trial.start, cfg.trial.recovery_deadline)
+                or (submission_day is not None and clock().astimezone(NY).date() != submission_day)):
             store.state(row['client_id'], 'not_submitted', clock())
             return
         try:

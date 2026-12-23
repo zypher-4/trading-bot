@@ -6,12 +6,15 @@ from tradingbot.broker import AlpacaBroker
 from tradingbot.config import load_config, load_secrets
 from tradingbot.portfolio import Order
 from tradingbot.sessions import NY, trial_bounds
-from tradingbot.trial import reconcile, require_account, submit_plan, summarize
+from tradingbot.trial import accept_observation, reconcile, require_account, submit_plan, summarize
 from tradingbot.trial_store import TrialStore, execution_lock
 
 
-def verify_paper(cfg, secrets, state_path, *, submit=False, broker=None, clock=None, checkpoint=None):
+def verify_paper(cfg, secrets, state_path, *, submit=False, broker=None, clock=None, checkpoint=None,
+                 submission_day=None):
     clock = clock or (lambda: datetime.now(timezone.utc))
+    if submit and submission_day is not None and clock().astimezone(NY).date() != submission_day:
+        raise ValueError('Verification submission date mismatch')
     if (not secrets.has_alpaca_keys or not secrets.account_id or not secrets.scored_account_id
             or secrets.account_id.get_secret_value().casefold() == secrets.scored_account_id.get_secret_value().casefold()):
         raise ValueError('Verification requires distinct verification and scored paper account bindings')
@@ -25,6 +28,8 @@ def verify_paper(cfg, secrets, state_path, *, submit=False, broker=None, clock=N
         scope = broker.authenticate(secrets.account_id.get_secret_value())
         store = TrialStore(state_path, 'verification', scope, checkpoint=checkpoint)
         try:
+            if store.db.execute("SELECT 1 FROM trials WHERE name='verification' AND scope<>?", (scope,)).fetchone():
+                raise ValueError('Verification account binding changed; preserve existing order')
             old = store.trial()
             start = datetime.fromisoformat(old['start']).astimezone(NY).date() if old else clock().astimezone(NY).date()
             begin, cutoff, _ = trial_bounds(start)
@@ -36,16 +41,29 @@ def verify_paper(cfg, secrets, state_path, *, submit=False, broker=None, clock=N
             store.claim(day, day, clock())
             if not store.session(day)['planned']:
                 store.plan(day, [Order(cfg.universe[0], 'buy', 10., 0., .0001)], account.equity, clock(), 'trade')
+            if len(store.intents()) != 1:
+                raise ValueError('Verification requires exactly one persisted order')
             # Probe lookup before POST as well as on every restart, including accepted/filled legs.
             intent = store.intents(day)[0]
             found = broker.lookup_order(intent['client_id'])
             if found and intent['state'] == 'planned':
                 raise ValueError('Unexpected existing verification order; manual review required')
+            if found and intent['attempts']:
+                accept_observation(store, intent, found, clock())
             reconcile(store, broker, clock())
-            if submit and not store.session(day)['halted'] and clock().astimezone(NY).date() == start:
+            intent = store.intents(day)[0]
+            # One POST for the entire verification ledger, including transient rejections.
+            # A persisted attempting marker is never permission to submit again.
+            if intent['attempts'] and intent['state'] == 'retryable':
+                store.state(intent['client_id'], 'rejected', clock())
+            if intent['state'] == 'filled' and store.session(day)['halted']:
+                store.update_session(day, clock(), halted=0)
+            if (submit and not intent['attempts'] and not store.session(day)['halted']
+                    and clock().astimezone(NY).date() == start):
                 verification_cfg = cfg.model_copy(update={
-                    'trial': cfg.trial.model_copy(update={'armed': True, 'name': 'verification', 'start': start})})
-                submit_plan(store, broker, verification_cfg, day, clock)
+                    'trial': cfg.trial.model_copy(update={'armed': True, 'name': 'verification',
+                                                          'start': start, 'max_attempts': 1})})
+                submit_plan(store, broker, verification_cfg, day, clock, submission_day=submission_day or start)
             status = summarize(store, day, clock(), cfg.trial.recovery_deadline)
             if status == 'filled':
                 # Confirm the final fill is also retrievable by the persisted client ID.

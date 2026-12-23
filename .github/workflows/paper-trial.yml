@@ -1,6 +1,11 @@
 name: Alpaca paper trial
 on:
   schedule:
+    # Python enforces 2026-12-24 exactly; cron itself has no year field.
+    - cron: '50 9 24 12 *'
+      timezone: America/New_York
+    - cron: '10,30 10 24 12 *'
+      timezone: America/New_York
     - cron: '45 9 * * 1-5'
       timezone: America/New_York
     - cron: '5,25,40 10 * * 1-5'
@@ -26,6 +31,9 @@ jobs:
     if: >-
       github.repository == 'zypher-4/trading-bot' && github.ref == 'refs/heads/main' &&
       (vars.PAPER_TRIAL_ARMED == 'true' ||
+       (github.event_name == 'schedule' && vars.PAPER_TRIAL_ARMED == 'false' &&
+        vars.PAPER_TRIAL_START == '2026-12-28' &&
+        (github.event.schedule == '50 9 24 12 *' || github.event.schedule == '10,30 10 24 12 *')) ||
        (github.event_name == 'workflow_dispatch' && inputs.mode != 'tick'))
     runs-on: ubuntu-24.04
     timeout-minutes: 6
@@ -34,7 +42,11 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
       PAPER_TRIAL_ARMED: ${{ vars.PAPER_TRIAL_ARMED || 'false' }}
       PAPER_TRIAL_START: ${{ vars.PAPER_TRIAL_START }}
-      MODE: ${{ inputs.mode || 'tick' }}
+      PAPER_TRIGGER_SCHEDULE: ${{ github.event.schedule }}
+      MODE: >-
+        ${{ github.event_name == 'schedule' &&
+            (github.event.schedule == '50 9 24 12 *' || github.event.schedule == '10,30 10 24 12 *') &&
+            'scheduled-smoke' || inputs.mode || 'tick' }}
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
@@ -64,7 +76,7 @@ jobs:
           HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
         run: timeout --signal=TERM --kill-after=15s 180s python -B -m tradingbot.github_runner tick
       - name: Separate paper verification
-        if: inputs.mode == 'smoke' || inputs.mode == 'smoke-reconcile'
+        if: env.MODE == 'smoke' || env.MODE == 'smoke-reconcile' || env.MODE == 'scheduled-smoke'
         env:
           NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
           ALPACA_ACCOUNT_ID: ${{ secrets.ALPACA_ACCOUNT_ID }}

@@ -107,6 +107,37 @@ days. Enable GitHub failure emails as a secondary channel. Actual email delivery
 
 ## 4. Initialize and verify a distinct paper account (later broker step)
 
+### One-date verification: December 24, 2026
+
+The workflow includes smoke-test triggers at **09:50, 10:10 and 10:30 America/New_York** on
+December 24. They route only to the separate verification account, require
+`PAPER_TRIAL_START=2026-12-28` and `PAPER_TRIAL_ARMED=false`, and use the existing Neon stream and
+shared concurrency group. No scored-trial tick is enabled by these triggers. Python checks the
+exact New York date/year before accessing storage or the broker. Cron has no year field, so the
+entries can wake a job in a later year; its handler immediately reports skipped and does no test.
+Remove the two one-date cron entries after verification when next updating the workflow.
+
+There is **at most one $10 SPY paper order / one POST across all attempts**. The pre-submission
+marker and stable client ID are confirmed in Neon first. Every subsequent attempt queries that
+same ID; accepted, partially filled, rejected or ambiguous submissions are never posted again,
+including confirmed transient rejections. The New York date and existing 10:45 deadline are checked
+again after the checkpoint and immediately before POST. An unavailable checkpoint prevents POST.
+The scored trial's strategy, universe, dry-run default and arming remain unchanged.
+
+Check **Actions → Alpaca paper trial → Separate paper verification**. The public output contains
+only `Paper verification: filled.`, pending/rejected/unresolved, or a generic failure status. Successful
+verification requires a broker-reported positive fill quantity. Check exact fill quantity/average
+price privately in the verification Alpaca dashboard's Orders/Activity; those details also persist
+in the verification SQLite snapshot in Neon. No quantities, prices or identifiers appear publicly.
+If the last attempt is still pending, a read-only broker reconciliation can be requested later:
+
+```bash
+gh workflow run paper-trial.yml --ref main -f mode=smoke-reconcile
+```
+
+That mode never submits orders. GitHub may delay or omit scheduled jobs; delayed runs after 10:45
+cannot submit. Manual `smoke` submissions are constrained to December 24 too.
+
 Choose the future trial start in New York, after verification. Set `PAPER_TRIAL_START=YYYY-MM-DD`
 in repository variables. Changing it after initialization is refused. With arming still false:
 
@@ -123,8 +154,8 @@ gh workflow run paper-trial.yml --ref main -f mode=smoke
 gh workflow run paper-trial.yml --ref main -f mode=smoke-reconcile
 ```
 
-**The smoke command submits a real $10 paper buy in the distinct verification account.** Leave it
-for the separately authorized broker step. Successful reconciliation must confirm account binding,
+**The smoke command submits a $10 paper buy in the distinct verification account.** No manual
+smoke dispatch is needed for the scheduled December 24 attempts. Successful reconciliation must confirm account binding,
 open-order lookup, persisted client-ID lookup, submission, filled quantity and average price. A
 pending result is nonzero until reconciliation confirms a fill. Accepted legs are never replayed.
 Do not delete state to retry an unknown outcome. The verification holding remains in that account.

@@ -14,10 +14,26 @@ from tradingbot.config import AppConfig, Secrets, load_config
 from tradingbot.github_monitor import ping, publish
 from tradingbot.neon_state import NeonState, PostgresSnapshots, StateError, storage_test
 from tradingbot.paper_verify import verify_paper
+from tradingbot.sessions import NY
 from tradingbot.trial import run_trial
 from tradingbot.trial_store import atomic_write
 
 CANONICAL_REPOSITORY = 'zypher-4/trading-bot'
+SMOKE_DAY = date(2026, 12, 24)
+SCORED_START = '2026-12-28'
+SMOKE_SCHEDULES = {'50 9 24 12 *', '10,30 10 24 12 *'}
+
+
+def smoke_submission_enabled(mode, now):
+    if os.environ.get('PAPER_TRIAL_ARMED', 'false') != 'false':
+        raise StateError('Verification submissions require an unarmed trial')
+    if os.environ.get('PAPER_TRIAL_START') != SCORED_START:
+        raise StateError('Scored start date mismatch')
+    if mode == 'scheduled-smoke' and (os.environ.get('GITHUB_EVENT_NAME') != 'schedule'
+            or os.environ.get('PAPER_TRIGGER_SCHEDULE') not in SMOKE_SCHEDULES):
+        raise StateError('Unexpected smoke schedule')
+    # Cron has no year field. This check makes all other dates/years inert, before DB/broker access.
+    return now.astimezone(NY).date() == SMOKE_DAY
 
 
 def canonical_guard():
@@ -64,7 +80,7 @@ def failure_ping(url):
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['tick', 'initialize', 'storage-test', 'smoke', 'smoke-reconcile',
+    parser.add_argument('mode', choices=['tick', 'initialize', 'storage-test', 'smoke', 'scheduled-smoke', 'smoke-reconcile',
                                        'monitor-probe', 'monitor-recover', 'notify-failure'])
     args = parser.parse_args()
     mode = args.mode
@@ -76,6 +92,9 @@ def main():
     logging.disable(logging.CRITICAL)  # Public business output is generic, including dependency errors.
     try:
         canonical_guard()
+        if mode in {'smoke', 'scheduled-smoke'} and not smoke_submission_enabled(mode, datetime.now(timezone.utc)):
+            print('Paper verification: skipped.')
+            return 0
         if mode == 'notify-failure':
             failure_ping(monitor_url)
             return 0
@@ -102,15 +121,16 @@ def main():
                 print('Private storage initialized; trial remains unarmed.')
                 return 0
             live = root / 'live'
-            kind = 'verification' if mode in {'smoke', 'smoke-reconcile'} else 'trial'
+            kind = 'verification' if mode in {'smoke', 'scheduled-smoke', 'smoke-reconcile'} else 'trial'
             state = NeonState(kind, backend)
             state.restore(live, start)
             cfg = runtime_config(load_config(), live, start)
             if kind == 'verification':
                 status = verify_paper(cfg, env_secrets(smoke=True), live / 'verification.sqlite',
-                                      submit=(mode == 'smoke'), checkpoint=state.gate(live))
+                                      submit=(mode in {'smoke', 'scheduled-smoke'}), checkpoint=state.gate(live),
+                                      submission_day=SMOKE_DAY)
                 state.checkpoint(live)
-                print('Paper verification completed.' if status == 'filled' else 'Paper verification pending or failed.')
+                print('Paper verification: ' + status + '.')
                 return 0 if status == 'filled' else 1
             if not re.fullmatch(r'https://hc-ping\.com/[0-9a-fA-F-]{36}', monitor_url):
                 raise StateError('Independent monitor must be configured before arming')
